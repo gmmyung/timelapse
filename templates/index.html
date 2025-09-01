@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Raspberry Pi Timelapse</title>
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; margin: 20px; }
+    h1 { margin: 0 0 12px; }
+    form, .card { border: 1px solid #ddd; padding: 12px; border-radius: 8px; margin-bottom: 16px; }
+    label { display: inline-block; min-width: 120px; }
+    input[type="number"], input[type="text"] { width: 120px; }
+    button { margin-right: 8px; }
+    .row { display: flex; gap: 16px; flex-wrap: wrap; }
+    .col { flex: 1 1 360px; }
+    .muted { color: #666; }
+    img.preview { max-width: 100%; height: auto; border: 1px solid #ccc; border-radius: 6px; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }
+    video { max-width: 100%; height: auto; border: 1px solid #ccc; border-radius: 6px; }
+  </style>
+  <script>
+    async function refreshStatus() {
+      try {
+        const res = await fetch('/status');
+        const data = await res.json();
+        document.getElementById('running').textContent = data.running ? 'Yes' : 'No';
+        document.getElementById('interval').textContent = data.interval_seconds + 's';
+        document.getElementById('resolution').textContent = data.resolution[0] + 'x' + data.resolution[1];
+        document.getElementById('backend').textContent = data.backend;
+        document.getElementById('count').textContent = data.images_captured;
+        if (data.last_image) {
+          const t = Date.now();
+          const img = document.getElementById('latest');
+          img.src = '/latest.jpg?ts=' + t;
+          img.style.display = '';
+          const noimg = document.getElementById('noimg');
+          if (noimg) noimg.style.display = 'none';
+        }
+      } catch (e) { /* ignore */ }
+    }
+    async function triggerCapture() {
+      const btn = document.getElementById('captureBtn');
+      btn.disabled = true;
+      try {
+        await fetch('/capture', { method: 'POST' });
+      } catch(e) {}
+      btn.disabled = false;
+      refreshStatus();
+    }
+    async function createVideo(ev) {
+      ev.preventDefault();
+      const form = document.getElementById('videoForm');
+      const btn = document.getElementById('videoBtn');
+      const msg = document.getElementById('videoMsg');
+      const data = new FormData(form);
+      btn.disabled = true;
+      msg.textContent = 'Generating video...';
+      try {
+        const res = await fetch('/video', { method: 'POST', body: data });
+        const out = await res.json();
+        if (out.ok) {
+          const used = (typeof out.count === 'number') ? ` (${out.count} images)` : '';
+          msg.textContent = 'Created: ' + out.output + used;
+          // Update preview to the newly created video
+          const v = document.getElementById('videoPlayer');
+          if (v && out.url) {
+            v.src = out.url + '?ts=' + Date.now();
+            v.style.display = '';
+            const novid = document.getElementById('novid');
+            if (novid) novid.style.display = 'none';
+          }
+          // Add to dropdown if present
+          const sel = document.getElementById('videoSelect');
+          if (sel && out.url) {
+            // Extract filename from URL
+            try {
+              const u = new URL(out.url, window.location.origin);
+              const fname = decodeURIComponent(u.pathname.split('/').pop());
+              const opt = document.createElement('option');
+              opt.value = fname;
+              opt.textContent = fname;
+              opt.selected = true;
+              sel.appendChild(opt);
+              // Update download link
+              const dl = document.getElementById('videoDownload');
+              if (dl) { dl.href = out.url; dl.style.display=''; }
+            } catch(e) {}
+          }
+        } else {
+          msg.textContent = 'Error: ' + out.message;
+        }
+      } catch (e) {
+        msg.textContent = 'Error: ' + (e && e.message ? e.message : 'request failed');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+    async function clearImages() {
+      if (!confirm('Delete all captured images?')) return;
+      const btn = event && event.target ? event.target : null;
+      if (btn) btn.disabled = true;
+      const msg = document.getElementById('clearMsg');
+      if (msg) msg.textContent = 'Clearing...';
+      try {
+        const res = await fetch('/clear_images', { method: 'POST' });
+        const out = await res.json();
+        if (out.ok) {
+          if (msg) msg.textContent = `Deleted ${out.deleted} images.`;
+          const img = document.getElementById('latest');
+          if (img) img.style.display = 'none';
+          const noimg = document.getElementById('noimg');
+          if (noimg) noimg.style.display = '';
+          refreshStatus();
+        } else {
+          if (msg) msg.textContent = 'Error clearing images.';
+        }
+      } catch (e) {
+        if (msg) msg.textContent = 'Error clearing images.';
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function deleteSelectedVideo() {
+      const sel = document.getElementById('videoSelect');
+      if (!sel || !sel.value) return;
+      if (!confirm(`Delete video \"${sel.value}\"?`)) return;
+      const btn = document.getElementById('deleteVideoBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const fd = new FormData();
+        fd.append('name', sel.value);
+        const res = await fetch('/videos/delete', { method: 'POST', body: fd });
+        const out = await res.json();
+        if (out.ok) {
+          const removed = sel.value;
+          sel.remove(sel.selectedIndex);
+          const player = document.getElementById('videoPlayer');
+          if (player && player.src.includes(encodeURIComponent(removed))) {
+            if (sel.options.length > 0) {
+              const next = sel.options[sel.options.length - 1].value;
+              player.src = '/videos/' + next + '?ts=' + Date.now();
+              sel.value = next;
+            } else {
+              player.removeAttribute('src');
+              player.style.display = 'none';
+              const novid = document.getElementById('novid');
+              if (novid) novid.style.display = '';
+            }
+          }
+        } else {
+          alert('Delete failed: ' + out.message);
+        }
+      } catch (e) {
+        alert('Delete failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    setInterval(refreshStatus, 2000);
+    window.addEventListener('load', refreshStatus);
+  </script>
+  </head>
+  <body>
+    <h1>Raspberry Pi Timelapse</h1>
+
+    <div class="row">
+      <div class="col">
+        <div class="card">
+          <h3>Control</h3>
+          <form action="/start" method="post" style="margin-bottom: 8px;">
+            <div><label>Interval (sec)</label>
+              <input type="number" name="interval" min="1" value="{{ cfg.interval_seconds }}" />
+            </div>
+            <div><label>Resolution</label>
+              <input type="number" name="width" min="16" value="{{ cfg.resolution[0] }}" /> ×
+              <input type="number" name="height" min="16" value="{{ cfg.resolution[1] }}" />
+            </div>
+            <div><label>Backend</label>
+              <select name="backend">
+                <option value="auto" {% if cfg.camera_backend=='auto' %}selected{% endif %}>auto</option>
+                <option value="picamera2" {% if cfg.camera_backend=='picamera2' %}selected{% endif %}>picamera2</option>
+                <option value="libcamera-still" {% if cfg.camera_backend=='libcamera-still' %}selected{% endif %}>libcamera-still</option>
+              </select>
+            </div>
+            <div style="margin-top:8px;">
+              <button type="submit">Start</button>
+              <button type="submit" formaction="/stop" formmethod="post">Stop</button>
+              <button type="button" id="captureBtn" onclick="triggerCapture()">Capture Once</button>
+            </div>
+          </form>
+          <div class="muted">Status: running=<span id="running">{{ 'Yes' if status.running else 'No' }}</span>,
+            interval=<span id="interval">{{ status.interval_seconds }}s</span>,
+            res=<span id="resolution">{{ status.resolution[0] }}x{{ status.resolution[1] }}</span>,
+            backend=<span id="backend">{{ status.backend }}</span>,
+            images=<span id="count">{{ status.images_captured }}</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Generate Video</h3>
+          <form id="videoForm" onsubmit="createVideo(event)">
+            <label>FPS</label>
+            <input type="number" name="fps" min="1" value="24" />
+            <label>Filename</label>
+            <input type="text" name="name" value="timelapse.mp4" />
+            <button id="videoBtn" type="submit">Create</button>
+          </form>
+          <div id="videoMsg" class="muted" style="margin-top:6px;">Requires ffmpeg to be installed.</div>
+        </div>
+
+        <div class="card">
+          <h3>Video Preview</h3>
+          {% if latest_video_url %}
+            <video id="videoPlayer" controls src="{{ latest_video_url }}"></video>
+          {% else %}
+            <div id="novid" class="muted">No videos yet.</div>
+            <video id="videoPlayer" controls style="display:none"></video>
+          {% endif %}
+          {% if videos %}
+            <div style="margin-top:8px;">
+              <label for="videoSelect">Existing videos</label>
+              <select id="videoSelect" onchange="(function(sel){ const v=document.getElementById('videoPlayer'); v.src='/videos/'+sel.value+'?ts='+Date.now(); v.style.display=''; const n=document.getElementById('novid'); if(n) n.style.display='none'; const dl=document.getElementById('videoDownload'); if (dl) { dl.href='/videos/'+sel.value; dl.style.display=''; } })(this)">
+                {% for v in videos %}
+                  <option value="{{ v }}" {% if loop.last %}selected{% endif %}>{{ v }}</option>
+                {% endfor %}
+              </select>
+              <a id="videoDownload" class="button" href="/videos/{{ videos[-1] }}" download style="margin-left:6px;">Download</a>
+              <button id="deleteVideoBtn" type="button" onclick="deleteSelectedVideo()">Delete</button>
+            </div>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="card">
+          <h3>Latest Image</h3>
+          {% if status.last_image %}
+            <img id="latest" class="preview" src="/latest.jpg" alt="Latest" />
+          {% else %}
+            <div id="noimg" class="muted">No image captured yet.</div>
+            <img id="latest" class="preview" style="display:none" />
+          {% endif %}
+          <div style="margin-top:8px;">
+            <button type="button" onclick="clearImages()">Clear Images</button>
+            <span id="clearMsg" class="muted"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </body>
+  </html>

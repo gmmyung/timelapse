@@ -1,0 +1,12 @@
+{
+  "interval_seconds": 1200,
+  "resolution": [
+    1920,
+    1080
+  ],
+  "image_format": "jpg",
+  "output_dir": "/home/pi/timelapse/data/images",
+  "video_dir": "/home/pi/timelapse/data/videos",
+  "camera_backend": "auto",
+  "ffmpeg_path": null
+}
